@@ -1,0 +1,217 @@
+[
+  {
+    "order_id": "PO-DEMO-001",
+    "purchaser_id": "PUR-FAB1-SEM",
+    "home_depot_code": "SUZ-FAB1",
+    "evaluation_ts": "2026-12-07T09:00:00Z",
+    "note": "本仓齐套：3 条专线、3 瓶全部精确匹配且通过水压/禁运门禁，整单原子预占。",
+    "lines": [
+      {
+        "line_id": "L1",
+        "species_code": "N2",
+        "purity_code": "6N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 1
+      },
+      {
+        "line_id": "L2",
+        "species_code": "O2",
+        "purity_code": "5N",
+        "volume_code": "40L",
+        "valve_code": "CGA-540",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 1
+      },
+      {
+        "line_id": "L3",
+        "species_code": "CF4",
+        "purity_code": "5N",
+        "volume_code": "40L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 1
+      }
+    ]
+  },
+  {
+    "order_id": "PO-DEMO-002",
+    "purchaser_id": "PUR-SHA-CHEM",
+    "home_depot_code": "SHA-CHEM",
+    "evaluation_ts": "2026-12-07T09:00:00Z",
+    "note": "本仓 SHA 的 H2 5N 40L CGA-350 处于区域易燃充装禁运；同规格 47L 需求改由 SUZ-FAB1 的电子级 6N 瓶经采购方书面许可高纯替代，与本仓 HE 瓶拼成跨仓整套立即预占。",
+    "lines": [
+      {
+        "line_id": "L1",
+        "species_code": "H2",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "CGA-350",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 1,
+        "allow_high_purity_substitution": true,
+        "consent": {
+          "purchaser_id": "PUR-SHA-CHEM",
+          "consent_id": "CONSENT-H2-5N-TO-6N-20261207-01",
+          "granted_at_ts": "2026-12-06T16:30:00Z",
+          "note": "采购方明确许可 H2 5N 47L 可用电子级 H2 6N 高纯瓶替代，回执需登记替代规格。"
+        }
+      },
+      {
+        "line_id": "L2",
+        "species_code": "HE",
+        "purity_code": "6N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 20.0,
+        "quantity": 1
+      }
+    ]
+  },
+  {
+    "order_id": "PO-DEMO-003",
+    "purchaser_id": "PUR-WUX-SPEC",
+    "home_depot_code": "WUX-SPEC",
+    "evaluation_ts": "2026-12-07T09:00:00Z",
+    "note": "WUX 的 NH3 5N 47L DIN-477-6 处于腐蚀性主管检修禁运窗口（至 2026-12-20），全网无同阀同容替代；等同批 NH3 补货 2026-12-21 到仓。按全有或全无规则整单不占，连可立即交付的 AR 瓶也一并保留给后续订单。",
+    "lines": [
+      {
+        "line_id": "L1",
+        "species_code": "NH3",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "DIN-477-6",
+        "requested_pressure_mpa": 4.0,
+        "quantity": 1
+      },
+      {
+        "line_id": "L2",
+        "species_code": "AR",
+        "purity_code": "6N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 20.0,
+        "quantity": 1
+      }
+    ],
+    "replenishment_offers": [
+      {
+        "offer_id": "RPL-WUX-NH3-LOT2612N",
+        "depot_code": "WUX-SPEC",
+        "lot_code": "LOT-2612N",
+        "same_lot_code": "LOT-2605J",
+        "species_code": "NH3",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "DIN-477-6",
+        "requested_pressure_mpa": 4.0,
+        "quantity": 1,
+        "eta_ts": "2026-12-21T08:00:00Z",
+        "note": "检修禁运结束后的同规格批次补货。"
+      }
+    ]
+  },
+  {
+    "order_id": "PO-DEMO-004",
+    "purchaser_id": "PUR-SUZ-FAB1",
+    "home_depot_code": "SUZ-FAB1",
+    "evaluation_ts": "2026-12-07T09:00:00Z",
+    "note": "取舍临界场景：SUZ 需 2 瓶 N2 5N 47L CGA-580，现仓仅 1 瓶精确 5N（LOT-2611D）；即时方案可用许可的 6N 瓶跨批顶替（约 4h 交付但产生高纯替代与换批吹扫）；等同批 LOT-2611D 补货 21h 后到，两瓶同批、零同规格换批吹扫，延迟差 17h <= 24h 阈值，BALANCED 裁决等待，整单不占。",
+    "lines": [
+      {
+        "line_id": "L1",
+        "species_code": "N2",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 2,
+        "allow_high_purity_substitution": true,
+        "consent": {
+          "purchaser_id": "PUR-SUZ-FAB1",
+          "consent_id": "CONSENT-PO04-N2-5N-TO-6N",
+          "granted_at_ts": "2026-12-06T10:00:00Z",
+          "note": "仅在即时跨批方案中允许 6N 替代；同批补货方案优先。"
+        },
+        "batch_homogeneous_required": true
+      }
+    ],
+    "replenishment_offers": [
+      {
+        "offer_id": "RPL-SUZ-N2-LOT2611D",
+        "depot_code": "SUZ-FAB1",
+        "lot_code": "LOT-2611D",
+        "same_lot_code": "LOT-2611D",
+        "species_code": "N2",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 1,
+        "eta_ts": "2026-12-08T06:00:00Z",
+        "note": "与在库 CYL-SUZ-014 同生产批次的补货瓶。"
+      }
+    ]
+  },
+  {
+    "order_id": "PO-DEMO-005",
+    "purchaser_id": "PUR-SUZ-FAB1",
+    "home_depot_code": "SUZ-FAB1",
+    "evaluation_ts": "2026-12-07T09:00:00Z",
+    "note": "同 PO-DEMO-004 但同批补货 ETA 为 7 天后（168h，超出 72h 等待窗口且早交货优势 > 24h），BALANCED 裁决即时预占：5N 精确瓶 + 经许可的 6N 高纯替代瓶，跨批但立即齐套。",
+    "lines": [
+      {
+        "line_id": "L1",
+        "species_code": "N2",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 2,
+        "allow_high_purity_substitution": true,
+        "consent": {
+          "purchaser_id": "PUR-SUZ-FAB1",
+          "consent_id": "CONSENT-PO05-N2-5N-TO-6N",
+          "granted_at_ts": "2026-12-06T10:05:00Z",
+          "note": "采购方许可 6N 高纯替代以保证即时整套交付。"
+        }
+      }
+    ],
+    "replenishment_offers": [
+      {
+        "offer_id": "RPL-SUZ-N2-LOT2611D-SLOW",
+        "depot_code": "SUZ-FAB1",
+        "lot_code": "LOT-2611D",
+        "same_lot_code": "LOT-2611D",
+        "species_code": "N2",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 1,
+        "eta_ts": "2026-12-14T09:00:00Z",
+        "note": "同批补货但交期过长。"
+      }
+    ]
+  },
+  {
+    "order_id": "PO-DEMO-006",
+    "purchaser_id": "PUR-SUZ-FAB1",
+    "home_depot_code": "SUZ-FAB1",
+    "evaluation_ts": "2026-12-07T09:00:00Z",
+    "note": "未授予高纯替代许可：2 瓶 N2 5N 47L CGA-580 仅 1 瓶精确 5N，6N 瓶因缺采购方明确许可不得入选，又无补货，整单不占。",
+    "lines": [
+      {
+        "line_id": "L1",
+        "species_code": "N2",
+        "purity_code": "5N",
+        "volume_code": "47L",
+        "valve_code": "CGA-580",
+        "requested_pressure_mpa": 15.0,
+        "quantity": 2,
+        "allow_high_purity_substitution": false
+      }
+    ]
+  }
+]

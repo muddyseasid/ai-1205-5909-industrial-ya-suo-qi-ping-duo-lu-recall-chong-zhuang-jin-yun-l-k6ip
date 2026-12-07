@@ -1,0 +1,18 @@
+{
+  "decision_mode": "BALANCED",
+  "reservation_ttl_hours": 24,
+  "home_delivery_hours": 4,
+  "cross_depot_transit_hours": 24,
+  "depot_transit_hours": {
+    "SUZ-FAB1": 20,
+    "WUX-SPEC": 18,
+    "SHA-CHEM": 22,
+    "NB-PORT": 28
+  },
+  "wait_max_hours": 72,
+  "cross_earlier_threshold_hours": 24,
+  "purge_cost_per_changeover": 120.0,
+  "transport_cost_per_cross_shipment": 80.0,
+  "high_purity_substitution_penalty": 100.0,
+  "comment": "BALANCED: same-lot replenishment wait wins only when ETA <= wait_max_hours and its lead-time gap over the best immediate complete set is <= cross_earlier_threshold_hours; otherwise cross-depot/cross-batch early delivery reserves now. depot_transit_hours applies to cross-depot sourcing only."
+}

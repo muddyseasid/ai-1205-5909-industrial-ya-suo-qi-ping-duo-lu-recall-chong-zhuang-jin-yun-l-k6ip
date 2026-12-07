@@ -2,7 +2,7 @@
 
 # 工业压缩气瓶多路召回与充装禁运履约联动 (`gas_cylinder_recall`)
 
-面向特种气体采购与工业压缩气瓶调度场景的零第三方依赖（Python 3.11 纯标准库）多路召回与危化合规拦截引擎。系统将查询解析、纯度/容积稀疏倒排召回、瓶阀/工作压力稠密向量召回、水压复检与充装禁运半开区间门禁、异构 RRF+IPS 融合校准及 SQLite WAL 台账审计解耦为 7 个严格无环（DAG）独立子包。
+面向特种气体采购与工业压缩气瓶调度场景的零第三方依赖（Python 3.11 纯标准库）多路召回与危化合规拦截引擎。系统将查询解析、纯度/容积稀疏倒排召回、瓶阀/工作压力稠密向量召回、水压复检与充装禁运半开区间门禁、异构 RRF+IPS 融合校准、SQLite WAL 台账审计，以及**多瓶采购订单整套预占回执（含等同批补货省吹扫 vs 跨仓跨批早交货的确定性取舍）**解耦为 8 个严格无环（DAG）独立子包。
 
 ## 核心子系统（7 个独立业务子包）
 
@@ -13,18 +13,30 @@
 5. `cylinder_rrf_merger`：异构两路 RRF 秩融合（常数倍放缩不变）+ IPS 曝光位置纠偏（``）、Max-Shift 稳定 Softmax（``）、空/全拦截保护（``）与自由能 OOD 拒识（``）。
 6. `hazmat_rule_vault`：SQLite WAL `BEGIN IMMEDIATE` 乐观锁版本发布/回滚/熔断（``），并将最新 `config_hash` 同步广播至下游多模块（``）。
 7. `gas_supply_journal`：可配送气瓶池与超期未检禁运拦截清单 SQLite WAL 台账记录及原子 JSON 快照导出（`tempfile` + `os.replace`）。
+8. `order_reservation`：多瓶采购订单整套预占回执。异种瓶阀/低纯瓶硬排除，高纯替代须采购方许可；全部气瓶通过门禁且齐套才在单个 WAL 事务内原子预占（缺一瓶整单不占），部分唯一索引 + 进程锁保证并发不重瓶、后续召回不返回已预占瓶；确定性裁决“本仓等同批补货（省吹扫）”与“跨仓跨批（早交货）”，回执逐瓶列明来源仓、批次与替代规格。详见 [docs/ORDER_RESERVATION.md](docs/ORDER_RESERVATION.md)。
 
 ## 快速运行（Python 3.11 纯标准库）
 
 ```bash
-# 运行全部 48 条独立单测与端到端测试
+# 运行全部 71 条独立单测与端到端测试
 PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 
 # 运行标准采购召回演示（输出 JSON）
 PYTHONPATH=src python3 -m gas_cylinder_recall.cli demo
 
+# 运行多瓶订单整套预占演示（6 个取舍/合规场景，输出预占回执 JSON）
+PYTHONPATH=src python3 -m gas_cylinder_recall.cli order-demo
+
 # 运行退化与脏数据边界演示（输出 JSON）
 PYTHONPATH=src python3 -m gas_cylinder_recall.cli degraded
+
+# 对持久化 WAL 库提交单张多瓶订单并获取整套预占回执
+PYTHONPATH=src python3 -m gas_cylinder_recall.cli --db /tmp/gas.db \
+  reserve-order --orders-json sample_data/procurement_orders.json --order-id PO-DEMO-002
+
+# 释放订单预占（气瓶回到可分配池）
+PYTHONPATH=src python3 -m gas_cylinder_recall.cli --db /tmp/gas.db \
+  release-order --order-id PO-DEMO-001
 
 # 自定义单条检索与乐观锁发布
 PYTHONPATH=src python3 -m gas_cylinder_recall.cli search-cylinders \
@@ -36,9 +48,12 @@ PYTHONPATH=src python3 -m gas_cylinder_recall.server --host 0.0.0.0 --port 8000
 
 ## HTTP API 路由
 
-- `GET /healthz`：健康检查、SQLite WAL 模式、当前规则版本与 `config_hash`
+- `GET /healthz`：健康检查、SQLite WAL 模式、当前规则版本与 `config_hash`、ACTIVE 预占瓶数
 - `GET /routes`：列出所有已注册路由
-- `POST /api/v1/gas/recall`：执行多路召回、合规拦截、RRF 融合与台账记录
+- `POST /api/v1/gas/recall`：执行多路召回、合规拦截、RRF 融合与台账记录（默认排除已预占瓶）
+- `POST /api/v1/gas/orders/reserve`：多瓶订单整套预占，返回含来源仓/批次/替代规格的回执
+- `POST /api/v1/gas/orders/release`：按 `order_id`/`receipt_id` 释放预占
+- `GET /api/v1/gas/orders/receipts/recent`：查询近期订单预占回执（台账对账）
 - `POST /api/v1/gas/hazmat/publish`：基于 `expected_version` 乐观锁发布新禁运规则（版本冲突返回 `409 Conflict`）
 - `POST /api/v1/gas/hazmat/rollback`：回滚规则版本并向全部订阅模块广播 `config_hash`
 - `GET /api/v1/gas/journal/recent`：查询 SQLite WAL 中的近期台账记录

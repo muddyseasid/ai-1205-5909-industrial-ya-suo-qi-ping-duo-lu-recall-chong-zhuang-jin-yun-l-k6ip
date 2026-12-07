@@ -20,6 +20,8 @@ from gas_cylinder_recall.gas_supply_journal.service import GasSupplyJournalServi
 from gas_cylinder_recall.hazmat_rule_vault.contracts import RulePublishResult
 from gas_cylinder_recall.hazmat_rule_vault.service import HazmatRuleVaultService
 from gas_cylinder_recall.hydrotest_hazmat_gate.service import HydrotestHazmatGateService
+from gas_cylinder_recall.order_reservation.contracts import OrderValidationError, SourcingPolicy
+from gas_cylinder_recall.order_reservation.service import OrderReservationService
 from gas_cylinder_recall.purity_sparse_recall.service import PuritySparseRecallService
 from gas_cylinder_recall.valve_dense_recall.service import ValveDenseRecallService
 
@@ -76,6 +78,21 @@ class GasCylinderPipeline:
             raw_inventory = json.loads(inventory_file.read_text(encoding="utf-8"))
             self.load_inventory(raw_inventory)
 
+        order_policy_file = self.config_dir / "order_reservation_defaults.json"
+        order_policy_dict = (
+            json.loads(order_policy_file.read_text(encoding="utf-8"))
+            if order_policy_file.exists()
+            else {}
+        )
+        self.order_reservation_policy = SourcingPolicy.from_dict(order_policy_dict)
+        self.order_reservation = OrderReservationService(
+            catalog=self.catalog,
+            gate=self.hazmat_gate,
+            store=self.rule_vault.store,
+            decoder=self.decoder,
+            policy=self.order_reservation_policy,
+        )
+
     def load_inventory(self, raw_cylinders: list[dict[str, Any]]) -> int:
         """Decode inventory and rebuild sparse + dense recall indexes."""
         decoded = [self.decoder.decode_cylinder(item) for item in raw_cylinders]
@@ -84,11 +101,26 @@ class GasCylinderPipeline:
         self.dense_recall.build_index(decoded)
         return len(decoded)
 
-    def execute_recall(self, query_payload: dict[str, Any]) -> tuple[MergedRecallOutcome, SupplyJournalEntry]:
-        """Run full 7-module recall, compliance gate, RRF+IPS merge, and WAL journal."""
+    def execute_recall(
+        self,
+        query_payload: dict[str, Any],
+        exclude_reserved: bool = True,
+    ) -> tuple[MergedRecallOutcome, SupplyJournalEntry]:
+        """Run full 7-module recall, compliance gate, RRF+IPS merge, and WAL journal.
+
+        When ``exclude_reserved`` is set (default), cylinders holding ACTIVE
+        order reservations are removed from both recall hit streams so later
+        recalls never return bottles already pre-occupied by a complete-set order.
+        """
         decoded_query = self.decoder.decode_query(query_payload)
         sparse_hits = self.sparse_recall.recall(decoded_query)
         dense_hits = self.dense_recall.recall(decoded_query)
+
+        if exclude_reserved:
+            reserved_ids = self.order_reservation.active_reserved_cylinder_ids()
+            if reserved_ids:
+                sparse_hits = [h for h in sparse_hits if h.cylinder_id not in reserved_ids]
+                dense_hits = [h for h in dense_hits if h.cylinder_id not in reserved_ids]
 
         candidate_ids = sorted({h.cylinder_id for h in sparse_hits} | {h.cylinder_id for h in dense_hits})
         candidate_records = [self.catalog[cid] for cid in candidate_ids if cid in self.catalog]
@@ -109,6 +141,30 @@ class GasCylinderPipeline:
         )
         journal_entry = self.supply_journal.record_outcome(outcome, strict_hash_check=True)
         return outcome, journal_entry
+
+    def reserve_order(self, order_payload: dict[str, Any]) -> Any:
+        """Run the M8 multi-bottle complete-set reservation and return its receipt."""
+        active_hash = self.rule_vault.get_active_policy().config_hash
+        return self.order_reservation.reserve_order(order_payload, expected_config_hash=active_hash)
+
+    def release_order_reservation(
+        self,
+        order_id: str = "",
+        receipt_id: str = "",
+        reason: str = "purchaser_cancel",
+        actor: str = "cli-operator",
+    ) -> dict[str, Any]:
+        """Release an order's active reservations back to the deliverable pool."""
+        return self.order_reservation.release_order(
+            order_id=order_id,
+            receipt_id=receipt_id,
+            reason=reason,
+            actor=actor,
+        )
+
+    def recent_reservation_receipts(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent M8 reservation receipts for ledger reconciliation."""
+        return self.order_reservation.recent_receipts(limit=limit)
 
     def publish_hazmat_policy(
         self,
@@ -283,6 +339,71 @@ def run_degraded_command(db_path: str | None = None) -> dict[str, Any]:
         return _execute_in_db(Path(tmpdir) / "degraded.db")
 
 
+def run_order_demo_command(db_path: str | None = None) -> dict[str, Any]:
+    """Run the sample multi-bottle procurement orders through the M8 reservation engine.
+
+    Without an explicit shared ``db_path`` each sample order gets its own isolated
+    WAL database so the six designed scenarios (home complete, cross-depot
+    consented substitution, wait-for-replenishment branches, consent denial) are
+    adjudicated independently. With ``db_path`` all orders share one ledger and
+    real cross-order contention applies.
+    """
+    root = resolve_project_root()
+    orders_file = root / "sample_data" / "procurement_orders.json"
+    orders = json.loads(orders_file.read_text(encoding="utf-8"))
+
+    def _summarize(pipeline: GasCylinderPipeline, order: dict[str, Any]) -> dict[str, Any]:
+        receipt = pipeline.reserve_order(order)
+        return receipt.to_dict()
+
+    if db_path:
+        pipeline = GasCylinderPipeline(db_path=db_path)
+        receipts = [_summarize(pipeline, order) for order in orders]
+        snap = pipeline.rule_vault.get_active_policy()
+        return {
+            "mode": "order-demo",
+            "isolated": False,
+            "rule_version": snap.version,
+            "config_hash": snap.config_hash,
+            "wal_mode": pipeline.rule_vault.store.journal_mode(),
+            "order_count": len(receipts),
+            "receipts": receipts,
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        receipts: list[dict[str, Any]] = []
+        for index, order in enumerate(orders, start=1):
+            isolated_db = Path(tmpdir) / f"order_{index:02d}_{order['order_id']}.db"
+            pipeline = GasCylinderPipeline(db_path=isolated_db)
+            receipts.append(_summarize(pipeline, order))
+        snap_pipeline = GasCylinderPipeline(db_path=Path(tmpdir) / "meta.db")
+        snap = snap_pipeline.rule_vault.get_active_policy()
+        return {
+            "mode": "order-demo",
+            "isolated": True,
+            "rule_version": snap.version,
+            "config_hash": snap.config_hash,
+            "wal_mode": "wal",
+            "order_count": len(receipts),
+            "receipts": receipts,
+        }
+
+
+def load_order_payloads(orders_json: str | Path, order_id: str = "") -> list[dict[str, Any]]:
+    """Load a single order object or an order list, optionally selecting one order id."""
+    data = json.loads(Path(orders_json).read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        return [data]
+    if not isinstance(data, list):
+        raise ValueError("orders JSON must be an order object or a list of order objects")
+    if order_id:
+        selected = [order for order in data if str(order.get("order_id")) == order_id]
+        if not selected:
+            raise KeyError(f"ORDER_NOT_FOUND: {order_id}")
+        return selected
+    return list(data)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser with demo, degraded, search-cylinders, and publish-hazmat."""
     parser = argparse.ArgumentParser(
@@ -308,6 +429,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("--note", default="cli-policy-update", help="Change note")
     p_pub.add_argument("--actor", default="cli-operator", help="Operator identifier")
 
+    sub.add_parser(
+        "order-demo",
+        help="Run sample multi-bottle orders and print complete-set reservation receipts",
+    )
+
+    p_order = sub.add_parser("reserve-order", help="Reserve a complete multi-cylinder order set")
+    p_order.add_argument("--orders-json", required=True, help="Path to order JSON object or list")
+    p_order.add_argument("--order-id", default="", help="Select one order_id when the file is a list")
+    p_order.add_argument(
+        "--idempotency-key",
+        default="",
+        help="Optional idempotency key (same key replays the original receipt)",
+    )
+
+    p_release = sub.add_parser("release-order", help="Release an order's active cylinder reservations")
+    p_release.add_argument("--order-id", default="", help="Order id whose ACTIVE items are released")
+    p_release.add_argument("--receipt-id", default="", help="Receipt id whose ACTIVE items are released")
+    p_release.add_argument("--reason", default="purchaser_cancel", help="Release reason code")
+    p_release.add_argument("--actor", default="cli-operator", help="Operator identifier")
+
     return parser
 
 
@@ -323,6 +464,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "degraded":
         print(json.dumps(run_degraded_command(args.db or None), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "order-demo":
+        print(json.dumps(run_order_demo_command(args.db or None), indent=2, ensure_ascii=False))
         return 0
 
     target_db = db_opt or str(Path(tempfile.gettempdir()) / "gas_cylinder_cli.db")
@@ -366,6 +511,45 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_ascii=False,
             )
         )
+        return 0
+
+    if args.command == "reserve-order":
+        try:
+            orders = load_order_payloads(args.orders_json, args.order_id)
+            if len(orders) != 1:
+                print(
+                    json.dumps(
+                        {"error": "ORDER_SELECTION_REQUIRED", "detail": "use --order-id for a list file"},
+                        ensure_ascii=False,
+                    ),
+                    file=sys.stderr,
+                )
+                return 2
+            order_payload = dict(orders[0])
+            if args.idempotency_key:
+                order_payload["idempotency_key"] = args.idempotency_key
+            receipt = pipeline.reserve_order(order_payload)
+        except (OrderValidationError, KeyError, ValueError) as exc:
+            print(json.dumps({"error": "ORDER_INVALID", "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+            return 2
+        print(json.dumps(receipt.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "release-order":
+        if not args.order_id and not args.receipt_id:
+            print(
+                json.dumps({"error": "RELEASE_TARGET_REQUIRED", "detail": "--order-id or --receipt-id required"},
+                           ensure_ascii=False),
+                file=sys.stderr,
+            )
+            return 2
+        result = pipeline.release_order_reservation(
+            order_id=args.order_id,
+            receipt_id=args.receipt_id,
+            reason=args.reason,
+            actor=args.actor,
+        )
+        print(json.dumps({"status": "released", **result}, indent=2, ensure_ascii=False))
         return 0
 
     return 1

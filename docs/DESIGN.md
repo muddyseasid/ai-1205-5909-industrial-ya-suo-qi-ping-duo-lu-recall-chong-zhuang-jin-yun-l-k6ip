@@ -21,6 +21,7 @@
 | `cylinder_rrf_merger` | 执行两路 RRF+IPS 融合、稳定 Softmax 校准、空候选保护与自由能 OOD 拒识 | `CylinderRrfMergerService.merge` | `src/gas_cylinder_recall/cylinder_rrf_merger/rrf_calibrated_merger.py` `src/gas_cylinder_recall/cylinder_rrf_merger/contracts.py` `src/gas_cylinder_recall/cylinder_rrf_merger/service.py` | `tests/test_cylinder_rrf_merger.py` |
 | `hazmat_rule_vault` | 基于 SQLite WAL `BEGIN IMMEDIATE` 乐观锁发布/回滚禁运令并广播 `config_hash` | `POST /api/v1/gas/hazmat/publish` | `src/gas_cylinder_recall/hazmat_rule_vault/rule_wal_vault.py` `src/gas_cylinder_recall/hazmat_rule_vault/contracts.py` `src/gas_cylinder_recall/hazmat_rule_vault/service.py` | `tests/test_hazmat_rule_vault.py` |
 | `gas_supply_journal` | 记录可配送气瓶池与禁运拦截清单台账并执行原子 JSON 快照导出 | `GET /api/v1/gas/journal/recent` | `src/gas_cylinder_recall/gas_supply_journal/supply_audit.py` `src/gas_cylinder_recall/gas_supply_journal/contracts.py` `src/gas_cylinder_recall/gas_supply_journal/service.py` | `tests/test_gas_supply_journal.py` |
+| `order_reservation` (M8) | 多瓶订单整套齐套裁决、异种阀/低纯硬排除、高纯替代许可校验、等待同批补货 vs 跨仓跨批早交货的确定性取舍、WAL 原子整套预占与回执台账 | `OrderReservationService.reserve_order`；`POST /api/v1/gas/orders/reserve` | `src/gas_cylinder_recall/order_reservation/allocation.py` `src/gas_cylinder_recall/order_reservation/contracts.py` `src/gas_cylinder_recall/order_reservation/service.py` | `tests/test_order_reservation.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -36,12 +37,19 @@
 | 置信度校准与分布外拒识 | 分布外奇异气体或异常高压查询被强行高置信召回；直觉处理易导致：未校准原始分直接放行，对未知气体给出高匹配概率 | 温度缩放校准配合亥姆霍兹自由能 `E(x) = -T * LogSumExp(z/T)` 触发 `OOD_QUERY_REJECTED` | `src/gas_cylinder_recall/cylinder_rrf_merger/rrf_calibrated_merger.py:59` | `tests/test_cylinder_rrf_merger.py::TestCylinderRrfMerger::test_temperature_calibration_and_ood_energy_rejection` |
 | 多路异构分数融合与位置纠偏 | BM25 稀疏分（`0..30`）与余弦稠密分（`-1..1`）直接相加及头部位置偏置；直觉处理易导致：稀疏分数尺度垄断排序，高质尾部钢瓶因历史曝光少被埋没 | 采用纯秩次 RRF 融合保障常数倍放缩不变性，并用有界 IPS 逆倾向加权提升尾部高质候选 | `src/gas_cylinder_recall/cylinder_rrf_merger/rrf_calibrated_merger.py:160` | `tests/test_cylinder_rrf_merger.py::TestCylinderRrfMerger::test_rrf_constant_scaling_invariance_and_ips_debiasing` |
 | 版本与参数变更缓存自动失效 | 发布/回滚禁运令后下游门禁、融合缓存与台账仍复用旧配置；直觉处理易导致：仅更新规则表未使下游缓存失效，造成规则切换错位 | 发布/回滚/熔断生成新 `config_hash` 并同步广播至 M4/M5/M7，清空旧缓存并校验哈希一致 | `src/gas_cylinder_recall/hazmat_rule_vault/rule_wal_vault.py:189` | `tests/test_end_to_end.py::TestEndToEndGasCylinderRecall::test_cross_module_version_propagation_on_publish_and_rollback` |
+| 多瓶订单缺一瓶导致半套预占 | 多瓶订单按瓶逐个锁定时，后段缺瓶会留下已占瓶与不一致回执；直觉处理易导致：部分预占、台账与采购单无法对账 | 瓶级需求展开后 Kuhn 齐套匹配，整套在单个 `BEGIN IMMEDIATE` 事务提交；任一链不齐则只落非预占回执、零 ACTIVE 明细（全有或全无） | `src/gas_cylinder_recall/order_reservation/allocation.py` `src/gas_cylinder_recall/core/gas_wal_store.py` | `tests/test_order_reservation.py::TestPipelineReservationRules::test_all_or_nothing_short_line_leaves_every_bottle_free` |
+| 并发采购领到同一瓶 | 线程/多进程同时裁决同一库存瓶，先查后写存在竞态；直觉处理易导致：两个订单回执含同一 `cylinder_id` | 进程内 RLock 串行规划+提交；DB 对 ACTIVE 明细建部分唯一索引 `WHERE status='ACTIVE'`，冲突整体回滚并以最新预占集重规划一次；12 线程与双 Store 竞争测试均恰好一成一败 | `src/gas_cylinder_recall/core/gas_wal_store.py` `src/gas_cylinder_recall/order_reservation/service.py` | `tests/test_order_reservation.py::TestConcurrency::test_threaded_orders_share_one_service_exactly_one_wins` `test_wal_partial_unique_index_blocks_cross_store_race` |
+| 异种瓶阀/低纯瓶/未许可高纯替代混入订单 | 召回分是软排序，若直接取 Top-K 会把接口不兼容瓶阀、低于需求纯度或未授权升级瓶锁给订单 | 订单分配在匹配前执行确定性硬规则：阀/容/种精确、纯度只向上且升级需采购方匹配 consent；排除原因逐瓶写入回执诊断与替代规格 | `src/gas_cylinder_recall/order_reservation/allocation.py::evaluate_edge` | `tests/test_order_reservation.py::TestPipelineReservationRules::test_heterogeneous_valve_is_rejected_but_matching_valve_succeeds` `test_low_purity_rejected_and_upgrade_needs_matching_consent` |
+| 等批补货省吹扫与跨仓早交货的取舍漂移 | 取舍依赖人工经验或不稳定排序，同单重复裁决结果可能不同，回执无法解释为何等待/跨仓 | 三方案统一计算交期、同规格跨批吹扫切换数、运输/替代成本；BALANCED 用 72h 等待窗与 24h 交付差阈值闭区间裁决，全部 tie-break 按规范码与 `cylinder_id` 确定性排序，并支持三种显式模式覆盖 | `src/gas_cylinder_recall/order_reservation/allocation.py::choose_sourcing_decision` `configs/order_reservation_defaults.json` | `tests/test_order_reservation.py::TestTradeOffPolicy`（阈值边界与四种模式） |
 
 ## 4. 核心不变式与一致性约束
 
 - 数量守恒不变量：每次召回裁决严格满足 `total_candidates_evaluated == len(deliverable_pool) + len(blocked_intercepts)`。
 - 数值对齐与放缩不变性：极端 Logits（`±500`）下 `stable_softmax` 相对 `Decimal` 精确参考最大误差 `< 1e-6`；正数倍放缩稀疏分数不改变 RRF 排序与融合得分。
 - 跨模块配置一致性：任意禁运发布、回滚或熔断后，`hydrotest_hazmat_gate`、`cylinder_rrf_merger` 与 `gas_supply_journal` 的 `active_config_hash` 与规则库严格一致。
+- 整套预占原子性：`RESERVED_COMPLETE_SET` 回执的 `reserved_bottle_count == order.total_bottles`，且每个 `cylinder_id` 在 `cylinder_reservation_items` 中至多有一条 `ACTIVE` 行（部分唯一索引）；非预占裁决的 ACTIVE 明细数恒为 0。
+- 规格合法性不变量：任何预占明细均满足物种/瓶阀/水容积精确匹配、工作压力额定不低于需求、候选纯度不低于需求；高纯升级必带与 `purchaser_id` 匹配的有效 consent，回执 `substitution` 与之一致。
+- 预占可见性不变量：任意后续 M8 裁决与 `execute_recall(exclude_reserved=True)` 的候选集合都不含 ACTIVE 预占瓶；释放（`RELEASED`）后该瓶可再次被分配。
 
 ## 5. 运行边界与非目标范围
 

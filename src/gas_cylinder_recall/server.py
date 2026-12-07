@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlparse
 
 from gas_cylinder_recall.cli import GasCylinderPipeline, serialize_outcome
 from gas_cylinder_recall.core.gas_wal_store import RuleNotFoundError, StaleRuleVersionError
+from gas_cylinder_recall.hydrotest_hazmat_gate.contracts import ConfigHashMismatchError
+from gas_cylinder_recall.order_reservation.contracts import OrderValidationError
 
 REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness, WAL mode, and active config_hash"},
@@ -30,6 +32,21 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
         "summary": "Roll back hazmat embargo rules to prior version",
     },
     {"method": "GET", "path": "/api/v1/gas/journal/recent", "summary": "Fetch recent supply audit entries"},
+    {
+        "method": "POST",
+        "path": "/api/v1/gas/orders/reserve",
+        "summary": "Reserve a complete multi-cylinder order set and return the reservation receipt",
+    },
+    {
+        "method": "POST",
+        "path": "/api/v1/gas/orders/release",
+        "summary": "Release an order's active cylinder reservations back to the pool",
+    },
+    {
+        "method": "GET",
+        "path": "/api/v1/gas/orders/receipts/recent",
+        "summary": "Fetch recent multi-cylinder order reservation receipts",
+    },
 )
 
 
@@ -77,6 +94,9 @@ class GasRecallRequestHandler(BaseHTTPRequestHandler):
             with server.state_lock:
                 snap = server.pipeline.rule_vault.get_active_policy()
                 wal_mode = server.pipeline.rule_vault.store.journal_mode()
+                active_reservations = len(
+                    server.pipeline.order_reservation.active_reserved_cylinder_ids()
+                )
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -86,6 +106,7 @@ class GasRecallRequestHandler(BaseHTTPRequestHandler):
                     "config_hash": snap.config_hash,
                     "wal_mode": wal_mode,
                     "inventory_size": len(server.pipeline.catalog),
+                    "active_reservation_count": active_reservations,
                 },
             )
             return
@@ -107,6 +128,23 @@ class GasRecallRequestHandler(BaseHTTPRequestHandler):
                     "config_hash": snap.config_hash,
                     "count": len(entries),
                     "entries": entries,
+                },
+            )
+            return
+
+        if parsed.path == "/api/v1/gas/orders/receipts/recent":
+            qs = parse_qs(parsed.query)
+            limit = int(qs.get("limit", ["20"])[0])
+            with server.state_lock:
+                receipts = server.pipeline.recent_reservation_receipts(limit=limit)
+                snap = server.pipeline.rule_vault.get_active_policy()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "rule_version": snap.version,
+                    "config_hash": snap.config_hash,
+                    "count": len(receipts),
+                    "receipts": receipts,
                 },
             )
             return
@@ -186,6 +224,37 @@ class GasRecallRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "RULE_NOT_FOUND", "detail": str(exc)})
             except KeyError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "MISSING_FIELD", "detail": str(exc)})
+            return
+
+        if parsed.path == "/api/v1/gas/orders/reserve":
+            try:
+                with server.state_lock:
+                    receipt = server.pipeline.reserve_order(body)
+                self._send_json(HTTPStatus.OK, receipt.to_dict())
+            except OrderValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "ORDER_INVALID", "detail": str(exc)})
+            except ConfigHashMismatchError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": "CONFIG_HASH_MISMATCH", "detail": str(exc)})
+            except Exception as exc:  # noqa: BLE001 - surface structured JSON error like recall route
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "ORDER_RESERVE_FAILED", "detail": str(exc)})
+            return
+
+        if parsed.path == "/api/v1/gas/orders/release":
+            try:
+                order_id = str(body.get("order_id", ""))
+                receipt_id = str(body.get("receipt_id", ""))
+                reason = str(body.get("reason", "purchaser_cancel"))
+                actor = str(body.get("actor", "api-operator"))
+                with server.state_lock:
+                    result = server.pipeline.release_order_reservation(
+                        order_id=order_id,
+                        receipt_id=receipt_id,
+                        reason=reason,
+                        actor=actor,
+                    )
+                self._send_json(HTTPStatus.OK, {"status": "released", **result})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "RELEASE_TARGET_REQUIRED", "detail": str(exc)})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": parsed.path})
